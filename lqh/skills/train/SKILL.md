@@ -347,7 +347,7 @@ start_training(
 
 Other notes:
 
-- **Mixing in HuggingFace datasets** — `pull`/`hf_pull` the hub dataset first (it lands at `datasets/<repo>/`), filter/inspect it like any other source, then list it alongside your own dirs.
+- **Mixing in HuggingFace datasets** — find the dataset with `hf_search` first, then `pull`/`hf_pull` the ID it returns (it lands at `datasets/<repo>/`), filter/inspect it like any other source, then list it alongside your own dirs. **Never type a Hub repo ID from memory** — IDs embed an arbitrary owner name, so a recalled ID is almost always a 404.
 - **`repeat` is integer over-sampling** of the *same* rows (it changes the per-batch source ratio; it is orthogonal to `num_epochs`, which controls passes over the whole blend). Only reach for it to correct a type imbalance — for "use all my data," leave it at 1. DPO concatenates its prompt sources the same way.
 - **Eval (`eval_dataset`) sources are kept SEPARATE** (never repeated): the best checkpoint is judge-scored on each source independently, and `training_status` / `eval_result.json` show a **per-source breakdown** plus a **macro-average** headline (each source weighted equally, regardless of size). The sweep still selects its winner on the in-training `eval_loss` over the concatenation of all eval sources. List eval sources when you want to see how the model does on each sub-task; `repeat` is rejected for eval.
 - Every eval source must be **distinct** from every training source (the call is rejected on overlap).

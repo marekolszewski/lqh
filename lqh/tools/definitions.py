@@ -1015,6 +1015,57 @@ def _build_all_tools(*, auto_mode: bool = False) -> list[dict]:
             },
         ),
         # ------------------------------------------------------------------
+        # hf_search
+        # ------------------------------------------------------------------
+        _tool(
+            name="hf_search",
+            cli=True,
+            description=(
+                "Search the Hugging Face Hub for real datasets or models. "
+                "ALWAYS use this to find a Hub repo — never guess or recall a "
+                "repo_id from memory. Hub IDs embed an arbitrary owner name "
+                "(e.g. 'Tobi-Bueck/customer-support-tickets'), so a plausible-"
+                "looking ID is almost always wrong and hf_pull will fail with "
+                "RepositoryNotFoundError. Returns real IDs, ranked by downloads, "
+                "that can be passed straight to hf_pull / hf_repo_info / "
+                "lqh.sources.hf_dataset(). Works without HF_TOKEN; set one to "
+                "also see repos private to you."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": (
+                            "Free-text search over repo IDs and names, e.g. "
+                            "'customer support tickets' or 'german translation'. "
+                            "Keep it to a few content words — the Hub matches "
+                            "substrings, so long natural-language questions "
+                            "return nothing."
+                        ),
+                    },
+                    "repo_type": {
+                        "type": "string",
+                        "enum": ["dataset", "model"],
+                        "description": "What to search for. Defaults to 'dataset'.",
+                        "default": "dataset",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Max results to return (1-50). Defaults to 10.",
+                        "default": 10,
+                    },
+                    "author": {
+                        "type": "string",
+                        "description": (
+                            "Optional owner filter (user or org), e.g. 'LiquidAI'."
+                        ),
+                    },
+                },
+                "required": ["query"],
+            },
+        ),
+        # ------------------------------------------------------------------
         # pull
         # ------------------------------------------------------------------
         _tool(

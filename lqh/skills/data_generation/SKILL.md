@@ -566,6 +566,13 @@ class FloristWriting(Pipeline):
 
 #### 5d. HF dataset → annotate
 
+**Find the repo ID with `hf_search` before you write this pipeline.** Hub IDs
+embed an arbitrary owner name (`Tobi-Bueck/customer-support-tickets`), so an ID
+recalled from memory is almost always a 404 — and because `source()` is lazy,
+the failure surfaces mid-run rather than at submit time. Call
+`hf_search(query="customer support tickets")`, then paste an ID it returned.
+If nothing matches, generate the data instead of inventing a repo.
+
 ```python
 import lqh.sources as sources
 
@@ -573,6 +580,7 @@ class AnnotateFromHF(Pipeline):
     @classmethod
     def source(cls, project_dir):
         # Streaming: doesn't download the full dataset; engine caps at num_samples.
+        # "squad" is a real Hub ID — verify yours with hf_search first.
         return sources.hf_dataset("squad", split="train", streaming=True)
 
     async def generate(self, client, input: dict) -> Conversation:

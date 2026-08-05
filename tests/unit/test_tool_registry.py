@@ -18,7 +18,7 @@ EXPOSED_TOOLS = {
     "get_eval_failures", "run_data_gen_pipeline", "run_data_filter",
     "run_scoring", "start_training", "training_status", "stop_training",
     "start_local_eval", "eval_hf_model", "hf_push", "hf_pull",
-    "hf_repo_info", "pull", "push", "artifacts", "gguf_convert",
+    "hf_repo_info", "hf_search", "pull", "push", "artifacts", "gguf_convert",
     "push_to_production", "list_deployments", "get_deployment",
     "stop_deployment", "restart_deployment", "create_inference_key",
     "list_inference_keys", "revoke_inference_key", "remote_list",

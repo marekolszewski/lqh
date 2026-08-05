@@ -3072,6 +3072,83 @@ async def handle_hf_repo_info(
         return ToolResult.fail("upstream", f"Error: {e}")
 
 
+async def handle_hf_search(
+    *,
+    query: str,
+    repo_type: str = "dataset",
+    limit: int = 10,
+    author: str | None = None,
+    **kwargs: Any,
+) -> ToolResult:
+    """Search the HF Hub for real dataset/model repo IDs.
+
+    Deliberately does NOT go through ``_get_hf_api``: Hub search is public,
+    and requiring HF_TOKEN would make discovery impossible before the user
+    has run /hf_login — which is exactly when the agent is most tempted to
+    invent a repo ID.
+    """
+    if repo_type not in ("dataset", "model"):
+        return ToolResult.fail(
+            "validation",
+            f"Error: repo_type must be 'dataset' or 'model', got {repo_type!r}.",
+        )
+    # The model supplies these; a non-string query must not crash the handler.
+    if query is not None and not isinstance(query, str):
+        return ToolResult.fail(
+            "validation",
+            f"Error: query must be a string, got {type(query).__name__}.",
+        )
+    query = (query or "").strip()
+    if not query:
+        return ToolResult.fail("validation", "Error: query must be a non-empty string.")
+    if author is not None and not isinstance(author, str):
+        return ToolResult.fail(
+            "validation",
+            f"Error: author must be a string, got {type(author).__name__}.",
+        )
+    try:
+        limit = max(1, min(50, int(limit)))
+    except (TypeError, ValueError):
+        limit = 10
+
+    from huggingface_hub import HfApi
+
+    # Token is optional here — anonymous search is the common case.
+    api = HfApi(token=os.environ.get("HF_TOKEN") or None)
+    lister = api.list_datasets if repo_type == "dataset" else api.list_models
+
+    try:
+        results = list(
+            lister(search=query, author=author, limit=limit, sort="downloads")
+        )
+    except Exception as e:
+        return ToolResult.fail("upstream", f"Error: {e}")
+
+    if not results:
+        return ToolResult(
+            content=(
+                f"🤗 No {repo_type}s on the Hub match {query!r}"
+                + (f" from author {author!r}" if author else "")
+                + ".\n"
+                "Try fewer/broader keywords (the Hub matches substrings, not "
+                "natural-language questions). Do NOT fall back to guessing a "
+                "repo_id — if nothing matches, generate the data instead."
+            ),
+        )
+
+    lines = [f"🤗 {len(results)} {repo_type}(s) matching {query!r}:"]
+    for r in results:
+        downloads = _fmt_count(getattr(r, "downloads", None))
+        likes = _fmt_count(getattr(r, "likes", None))
+        lines.append(f"  {r.id}  (↓{downloads}, ♥{likes})")
+    lines.append(
+        "\nThese IDs are real and verified against the Hub. Pass one verbatim "
+        f"to hf_pull / hf_repo_info (repo_type='{repo_type}')"
+        + (" or lqh.sources.hf_dataset()." if repo_type == "dataset" else ".")
+    )
+    return ToolResult(content="\n".join(lines))
+
+
 # ----------------------------------------------------------------------
 # Unified pull / push over the location URI grammar (hf: / lqh: / local).
 # Thin wrappers over the HF handlers and the artifact store; the scheme
@@ -7354,6 +7431,7 @@ TOOL_HANDLERS: dict[str, Callable[..., Awaitable[ToolResult]]] = {
     "hf_push": handle_hf_push,
     "hf_pull": handle_hf_pull,
     "hf_repo_info": handle_hf_repo_info,
+    "hf_search": handle_hf_search,
     "pull": handle_pull,
     "push": handle_push,
     "gguf_convert": handle_gguf_convert,
@@ -7403,7 +7481,7 @@ async def execute_tool(
 
     # Tools that don't need project_dir
     if tool_name in (
-        "ask_user", "list_skills", "list_models", "hf_repo_info",
+        "ask_user", "list_skills", "list_models", "hf_repo_info", "hf_search",
         "exit_auto_mode", "set_auto_stage",
     ):
         return await handler(**arguments)

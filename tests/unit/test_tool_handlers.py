@@ -637,3 +637,175 @@ class TestHfPushPermissionSentinel:
         assert result.content == "PERMISSION_REQUIRED"
         # repo_id was auto-generated inside the handler; the key exposes it.
         assert result.permission_key == f"hf_push:tester/{tmp_path.name}-demo"
+
+
+class _FakeRepo:
+    def __init__(self, rid: str, downloads: int = 0, likes: int = 0) -> None:
+        self.id = rid
+        self.downloads = downloads
+        self.likes = likes
+
+
+class _FakeHfApi:
+    """Records how the handler called the Hub so tests can assert on it.
+
+    The list_* signatures deliberately mirror ``huggingface_hub``'s
+    keyword-only API (``search``/``author``/``limit``/``sort`` all exist in
+    both the 0.20 floor pinned in pyproject and current releases), so a
+    handler that drifts onto an argument the real Hub client does not accept
+    fails here instead of only in production.
+    """
+
+    calls: list[dict] = []
+    datasets: list[_FakeRepo] = []
+    models: list[_FakeRepo] = []
+    raises: Exception | None = None
+
+    def __init__(self, token=None) -> None:
+        type(self).calls.append({"token": token})
+
+    def _record(self, kind, search, author, limit, sort):
+        type(self).calls[-1].update(
+            {"kind": kind, "search": search, "author": author,
+             "limit": limit, "sort": sort},
+        )
+        if type(self).raises is not None:
+            raise type(self).raises
+
+    def list_datasets(self, *, search=None, author=None, limit=None, sort=None):
+        self._record("dataset", search, author, limit, sort)
+        return iter(type(self).datasets)
+
+    def list_models(self, *, search=None, author=None, limit=None, sort=None):
+        self._record("model", search, author, limit, sort)
+        return iter(type(self).models)
+
+
+@pytest.fixture
+def fake_hub(monkeypatch):
+    _FakeHfApi.calls = []
+    _FakeHfApi.datasets = [
+        _FakeRepo("Tobi-Bueck/customer-support-tickets", 2109, 28),
+        _FakeRepo("enzo-joseph/customer-support-tickets", 308, 1),
+    ]
+    _FakeHfApi.models = [_FakeRepo("LiquidAI/LFM2.5-1.2B-Instruct", 583914, 647)]
+    _FakeHfApi.raises = None
+    monkeypatch.setattr("huggingface_hub.HfApi", _FakeHfApi)
+    return _FakeHfApi
+
+
+class TestHfSearch:
+    """hf_search is the agent's only grounded source of Hub repo IDs."""
+
+    @pytest.mark.asyncio
+    async def test_returns_real_ids_from_the_hub(self, fake_hub, monkeypatch) -> None:
+        from lqh.tools.handlers import handle_hf_search
+
+        monkeypatch.delenv("HF_TOKEN", raising=False)
+        result = await handle_hf_search(query="customer support tickets")
+
+        assert result.ok is not False
+        assert "Tobi-Bueck/customer-support-tickets" in result.content
+        assert fake_hub.calls[-1]["kind"] == "dataset"
+        assert fake_hub.calls[-1]["search"] == "customer support tickets"
+
+    @pytest.mark.asyncio
+    async def test_works_without_hf_token(self, fake_hub, monkeypatch) -> None:
+        """Discovery must work before /hf_login — that is exactly when the
+        agent is otherwise tempted to invent a repo ID."""
+        from lqh.tools.handlers import handle_hf_search
+
+        monkeypatch.delenv("HF_TOKEN", raising=False)
+        result = await handle_hf_search(query="squad")
+
+        assert result.ok is not False
+        assert fake_hub.calls[-1]["token"] is None
+
+    @pytest.mark.asyncio
+    async def test_passes_token_when_present(self, fake_hub, monkeypatch) -> None:
+        from lqh.tools.handlers import handle_hf_search
+
+        monkeypatch.setenv("HF_TOKEN", "hf_secret")
+        await handle_hf_search(query="squad")
+
+        assert fake_hub.calls[-1]["token"] == "hf_secret"
+
+    @pytest.mark.asyncio
+    async def test_repo_type_model_uses_list_models(self, fake_hub) -> None:
+        from lqh.tools.handlers import handle_hf_search
+
+        result = await handle_hf_search(query="LFM2", repo_type="model")
+
+        assert fake_hub.calls[-1]["kind"] == "model"
+        assert "LiquidAI/LFM2.5-1.2B-Instruct" in result.content
+
+    @pytest.mark.asyncio
+    async def test_no_matches_tells_the_agent_not_to_guess(self, fake_hub) -> None:
+        from lqh.tools.handlers import handle_hf_search
+
+        fake_hub.datasets = []
+        result = await handle_hf_search(query="zzz-nothing-matches")
+
+        assert result.ok is not False
+        assert "do not fall back to guessing" in result.content.lower()
+
+    @pytest.mark.asyncio
+    async def test_limit_is_clamped(self, fake_hub) -> None:
+        from lqh.tools.handlers import handle_hf_search
+
+        await handle_hf_search(query="x", limit=9999)
+        assert fake_hub.calls[-1]["limit"] == 50
+
+        await handle_hf_search(query="x", limit=0)
+        assert fake_hub.calls[-1]["limit"] == 1
+
+    @pytest.mark.asyncio
+    async def test_rejects_bad_repo_type_and_empty_query(self, fake_hub) -> None:
+        from lqh.tools.handlers import handle_hf_search
+
+        bad_type = await handle_hf_search(query="x", repo_type="checkpoint")
+        assert bad_type.ok is False and bad_type.error_kind == "validation"
+
+        empty = await handle_hf_search(query="   ")
+        assert empty.ok is False and empty.error_kind == "validation"
+
+    @pytest.mark.asyncio
+    async def test_non_string_query_is_a_validation_error(self, fake_hub) -> None:
+        """The model fills these in; a non-string must not raise."""
+        from lqh.tools.handlers import handle_hf_search
+
+        for bad in (123, ["a", "b"], {"q": "x"}):
+            result = await handle_hf_search(query=bad)
+            assert result.ok is False and result.error_kind == "validation"
+
+        bad_author = await handle_hf_search(query="x", author=7)
+        assert bad_author.ok is False and bad_author.error_kind == "validation"
+
+    @pytest.mark.asyncio
+    async def test_forwards_author_and_sorts_by_downloads(self, fake_hub) -> None:
+        from lqh.tools.handlers import handle_hf_search
+
+        await handle_hf_search(query="lfm", repo_type="model", author="LiquidAI")
+
+        call = fake_hub.calls[-1]
+        assert call["author"] == "LiquidAI"
+        assert call["sort"] == "downloads"
+
+    @pytest.mark.asyncio
+    async def test_hub_error_becomes_an_upstream_failure(self, fake_hub) -> None:
+        from lqh.tools.handlers import handle_hf_search
+
+        fake_hub.raises = ConnectionError("hub unreachable")
+        result = await handle_hf_search(query="squad")
+
+        assert result.ok is False and result.error_kind == "upstream"
+        assert "hub unreachable" in result.content
+
+    @pytest.mark.asyncio
+    async def test_malformed_limit_falls_back_to_default(self, fake_hub) -> None:
+        from lqh.tools.handlers import handle_hf_search
+
+        result = await handle_hf_search(query="x", limit="lots")
+
+        assert result.ok is not False
+        assert fake_hub.calls[-1]["limit"] == 10
